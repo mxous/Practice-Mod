@@ -155,14 +155,15 @@ namespace GTWPracticeMod.Checkpoints
             if (p.IsRagdollState) { error = "Get out of ragdoll first."; return false; }
             var aim = p.PlayerVirtualCameraController?.AimTarget;
             if (aim == null) { error = "The camera isn't ready."; return false; }
-            var body = p.Rigidbody;
+            Teleporter.Motion(p, out var velocity, out var spin); // not the body's: it's still while frozen after a teleport
             state = new State
             {
                 Position = new V3(p.PlayerTransform.position),
                 PlayerRotation = new Q4(p.PlayerTransform.rotation),
                 CameraRotation = new Q4(aim.rotation),
-                Velocity = new V3(body.linearVelocity),
-                Spin = new V3(body.angularVelocity),
+                Velocity = new V3(velocity),
+                Spin = new V3(spin),
+                Pendulums = Pendulums.Capture(),
             };
             if (state.Valid) return true;
             error = "The player's position or rotation is invalid.";
@@ -178,32 +179,36 @@ namespace GTWPracticeMod.Checkpoints
             Toast.Show(Unsaved ? "Temp checkpoint set (not saved)" : "Temp checkpoint saved");
         }
 
-        /// <summary>Freeze and camera for a checkpoint: the global setting, then each folder from the root down, then its own.</summary>
-        public static void Resolve(Node n, out bool freeze, out bool snapCamera)
+        /// <summary>Freeze, camera and pendulums for a checkpoint: the global setting, then each folder from the root down, then its own.</summary>
+        public static void Resolve(Node n, out bool freeze, out bool snapCamera, out bool pendulums)
         {
             var s = Store.Settings;
-            bool f = s.FreezeAfterTeleport, c = s.SnapCameraAfterTeleport;
+            bool f = s.FreezeAfterTeleport, c = s.SnapCameraAfterTeleport, w = s.RestorePendulumsAfterTeleport;
             var chain = Library.Path(n);
             if (!n.IsFolder) chain.Add(n);
             foreach (var x in chain)
             {
                 if (x.Freeze != Toggle.Inherit) f = x.Freeze == Toggle.On;
                 if (x.SnapCamera != Toggle.Inherit) c = x.SnapCamera == Toggle.On;
+                if (x.RestorePendulums != Toggle.Inherit) w = x.RestorePendulums == Toggle.On;
             }
             freeze = f;
             snapCamera = c;
+            pendulums = w;
         }
 
         /// <summary>What a folder's or checkpoint's "Inherit" means: the value from the folders above it.</summary>
-        public static void Inherited(Node n, out bool freeze, out bool snapCamera)
+        public static void Inherited(Node n, out bool freeze, out bool snapCamera, out bool pendulums)
         {
             var s = Store.Settings;
             freeze = s.FreezeAfterTeleport;
             snapCamera = s.SnapCameraAfterTeleport;
+            pendulums = s.RestorePendulumsAfterTeleport;
             foreach (var f in Library.Path(Library.Parent(n)))
             {
                 if (f.Freeze != Toggle.Inherit) freeze = f.Freeze == Toggle.On;
                 if (f.SnapCamera != Toggle.Inherit) snapCamera = f.SnapCamera == Toggle.On;
+                if (f.RestorePendulums != Toggle.Inherit) pendulums = f.RestorePendulums == Toggle.On;
             }
         }
 
@@ -211,18 +216,20 @@ namespace GTWPracticeMod.Checkpoints
         {
             n ??= Selected;
             if (n == null) { Toast.Error("No checkpoint selected."); return false; }
-            var body = GameHooks.Player != null ? GameHooks.Player.Rigidbody : null;
-            if (body == null) { Toast.Error("The player isn't ready."); return false; }
-            Resolve(n, out bool freeze, out bool snap);
+            var p = GameHooks.Player;
+            if (p == null || p.Rigidbody == null) { Toast.Error("The player isn't ready."); return false; }
+            Teleporter.Motion(p, out var velocity, out var spin);
+            Resolve(n, out bool freeze, out bool snap, out bool pendulums);
             var request = new TeleportRequest
             {
                 Name = n.Name,
                 Position = n.Position.Unity,
                 PlayerRotation = n.PlayerRotation.Unity,
                 CameraRotation = snap ? n.CameraRotation.Unity : (Quaternion?)null,
-                Velocity = Pick(n.VelocityMode, n.Velocity, body.linearVelocity, n.CustomVelocity),
-                Spin = Pick(n.SpinMode, n.Spin, body.angularVelocity, n.CustomSpin),
+                Velocity = Pick(n.VelocityMode, n.Velocity, velocity, n.CustomVelocity),
+                Spin = Pick(n.SpinMode, n.Spin, spin, n.CustomSpin),
                 Freeze = freeze,
+                Pendulums = pendulums ? n.Pendulums : null,
             };
             Select(n);
             if (!Teleporter.Begin(request)) { Toast.Error("Can't teleport right now."); return false; }

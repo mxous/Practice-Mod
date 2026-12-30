@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using GTWPracticeMod.Checkpoints;
 using GTWPracticeMod.UI;
 using Isto.Core.Inputs;
 using Isto.GTW.Inputs;
@@ -16,6 +18,8 @@ namespace GTWPracticeMod
         public Vector3 Velocity, Spin;
         /// <summary>Hold the player in place after teleporting until fresh input.</summary>
         public bool Freeze;
+        /// <summary>The pendulum swings to restore, or null to leave them be.</summary>
+        public List<PendulumState> Pendulums;
     }
 
     /// <summary>
@@ -44,6 +48,29 @@ namespace GTWPracticeMod
         /// <summary>The level sections around the new spot are loading; the game must run meanwhile.</summary>
         public static bool Loading => _phase == Phase.Loading;
         public static bool Holding => _phase == Phase.Holding;
+
+        /// <summary>
+        /// The player's velocity and spin. Until a teleport is over the body has none, so it's what the teleport will
+        /// give them when they can move.
+        /// </summary>
+        public static void Motion(PlayerController p, out Vector3 velocity, out Vector3 spin)
+        {
+            if (_phase != Phase.None && p == _player)
+            {
+                velocity = _request.Velocity;
+                spin = _request.Spin;
+            }
+            else if (_settlePending && p == _settlePlayer)
+            {
+                velocity = _settleVelocity;
+                spin = _settleSpin;
+            }
+            else
+            {
+                velocity = p.Rigidbody.linearVelocity;
+                spin = p.Rigidbody.angularVelocity;
+            }
+        }
 
         public static bool Begin(TeleportRequest request)
         {
@@ -109,6 +136,8 @@ namespace GTWPracticeMod
 
             var request = _request;
             ApplyCamera(p, request.CameraRotation);
+            // only now: a section that was just loaded starts its pendulums over
+            Pendulums.Hold(request.Pendulums);
             if (!request.Freeze)
             {
                 bool restore = _restoreNoclip;
@@ -235,10 +264,16 @@ namespace GTWPracticeMod
         /// <summary>From FixedUpdate, just before the physics step.</summary>
         public static void FixedUpdate()
         {
-            if (!_settlePending) return;
+            if (!_settlePending)
+            {
+                // however the teleport ended, nothing stays held once it's over
+                if (_phase != Phase.Holding) Pendulums.Release();
+                return;
+            }
             var p = _settlePlayer;
             var body = p != null ? p.Rigidbody : null;
             if (p == null || p != GameHooks.Player || body == null || _phase != Phase.None) { CancelSettle(); return; }
+            Pendulums.Release(); // on the same physics step the player starts moving
             if (!p.IsMoveState || body.isKinematic) return;
             Plugin.Log.LogInfo($"Teleported to {_settleName}: speed {_settleVelocity.magnitude:0.00}, spin {_settleSpin.magnitude:0.00} rad/s (body had {body.angularVelocity.magnitude:0.00})");
             body.linearVelocity = _settleVelocity;
